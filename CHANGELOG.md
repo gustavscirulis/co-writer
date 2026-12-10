@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-10
+
+- Co-writer now finds Claude Code and Codex when your shell has a function or alias with the same name, like a `claude()` wrapper in `.zshrc`. Before, it said the CLI wasn't installed.
+
 ## 2026-11-24
 
 - When you expand an embed, its content now sits in the middle of the window instead of at the top. Zoom it like a photo with Cmd+= and Cmd+- or by pinching the trackpad, and scroll with two fingers to move around once it's bigger than the window. Cmd+0 sets it back to actual size.

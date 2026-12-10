@@ -4,7 +4,7 @@ use tokio::process::Command;
 
 /// An agent CLI found through the user's login shell, with the PATH it runs under.
 pub struct Cli {
-    /// Binary name looked up with `command -v`.
+    /// Binary name looked up on the login shell's PATH; see `lookup_script`.
     pub binary: &'static str,
     /// Product name for errors, such as "Claude Code".
     pub name: &'static str,
@@ -24,6 +24,17 @@ fn version_numbers(text: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Shell script that prints the binary's path and the PATH after a marker line.
+/// `command -v` returns a bare name when a shell function or alias shadows the
+/// binary (a common wrapper in `.zshrc`), so look on PATH first: `whence -p` in
+/// zsh, `type -P` in bash, then `command -v` for any other shell.
+fn lookup_script(binary: &str) -> String {
+    format!(
+        "bin=$(whence -p {binary} 2>/dev/null || type -P {binary} 2>/dev/null || command -v {binary}); \
+         printf '\\n__WRITER_CLI__\\n%s\\n%s\\n' \"$bin\" \"$PATH\""
+    )
+}
+
 /// Successful lookups are cached; a failed one is retried on the next turn.
 pub async fn resolve(cli: &Cli) -> Result<(PathBuf, String), AppError> {
     if let Some(env) = cli.cache.get() {
@@ -33,15 +44,7 @@ pub async fn resolve(cli: &Cli) -> Result<(PathBuf, String), AppError> {
     let output = tokio::time::timeout(
         Duration::from_secs(8),
         Command::new(shell)
-            .args([
-                "-l",
-                "-i",
-                "-c",
-                &format!(
-                    "printf '\\n__WRITER_CLI__\\n%s\\n%s\\n' \"$(command -v {})\" \"$PATH\"",
-                    cli.binary
-                ),
-            ])
+            .args(["-l", "-i", "-c", &lookup_script(cli.binary)])
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output(),
@@ -107,7 +110,28 @@ pub async fn resolve(cli: &Cli) -> Result<(PathBuf, String), AppError> {
 
 #[cfg(test)]
 mod tests {
-    use super::version_numbers;
+    use super::{lookup_script, version_numbers};
+    use std::process::Command;
+
+    /// Runs the lookup in `shell` with a function named `ls` shadowing /bin/ls.
+    fn lookup_behind_function(shell: &str) -> Option<String> {
+        let script = format!("ls() {{ :; }}; {}", lookup_script("ls"));
+        let output = Command::new(shell).args(["-c", &script]).output().ok()?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let framed = stdout.split_once("\n__WRITER_CLI__\n")?.1;
+        Some(framed.lines().next()?.to_string())
+    }
+
+    #[test]
+    fn finds_the_binary_behind_a_shell_function() {
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let found = lookup_behind_function(shell).expect(shell);
+            assert!(found.ends_with("/ls"), "{shell} found {found:?}");
+        }
+    }
 
     #[test]
     fn reads_versions_from_either_cli() {
